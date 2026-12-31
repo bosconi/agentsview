@@ -16030,6 +16030,16 @@ func (e *Engine) tryIncrementalJSONL(
 		return processResult{forceReplace: true}, false
 	}
 
+	// Rows at or past the append boundary belong to an earlier, longer parse.
+	// Appending would collide with them or interleave two transcripts.
+	if maxOrd := e.db.MaxOrdinal(ctx, inc.ID); maxOrd >= inc.NextOrdinal {
+		log.Printf(
+			"incremental %s %s: stored ordinal %d is past append boundary %d, full parse",
+			agent, file.Path, maxOrd, inc.NextOrdinal,
+		)
+		return processResult{forceReplace: true}, false
+	}
+
 	// Persist the same effective file_mtime a full parse would store. Codex
 	// folds in session_index.jsonl (parser.CodexEffectiveMtime),
 	// exactly as ParseCodexSession sets File.Mtime; a full sync of the same

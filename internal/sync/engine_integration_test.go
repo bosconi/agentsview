@@ -13881,6 +13881,55 @@ func TestIncrementalSync_ClaudeTruncatedFileReplacesStoredMessages(t *testing.T)
 	assert.Equal(t, "replacement", msgs[0].Content)
 }
 
+func TestIncrementalSync_ClaudeRowsPastAppendBoundaryAreReplaced(t *testing.T) {
+	tests := []struct {
+		name         string
+		staleOrdinal int
+	}{
+		{"stale row at the next ordinal", 2},
+		{"stale row after a gap", 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := setupTestEnv(t)
+			const sessionID = "stale-tail"
+			path := env.writeClaudeSession(t, "proj", sessionID+".jsonl",
+				testjsonl.JoinJSONL(
+					testjsonl.ClaudeUserJSON("first", tsZero),
+					testjsonl.ClaudeAssistantJSON("second", tsZeroS5),
+				),
+			)
+			env.engine.SyncAll(t.Context(), nil)
+			assertSessionMessageCount(t, env.db, sessionID, 2)
+
+			// A row left over from an earlier, longer parse.
+			require.NoError(t, env.db.InsertMessages(t.Context(), []db.Message{{
+				SessionID: sessionID,
+				Ordinal:   tt.staleOrdinal,
+				Role:      "assistant",
+				Content:   "stale",
+			}}))
+
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+			require.NoError(t, err)
+			_, err = f.WriteString(testjsonl.JoinJSONL(
+				testjsonl.ClaudeUserJSON("third", tsZeroS5),
+			))
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			env.engine.SyncPaths([]string{path})
+
+			var contents []string
+			for _, m := range fetchMessages(t, env.db, sessionID) {
+				contents = append(contents, m.Content)
+			}
+			assert.Equal(t, []string{"first", "second", "third"}, contents)
+			assertSessionMessageCount(t, env.db, sessionID, 3)
+		})
+	}
+}
+
 func TestIncrementalSync_ClaudeSameSizeFileReplaceUsesFullParse(t *testing.T) {
 	env := setupTestEnv(t)
 
